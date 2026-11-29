@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Message, Run } from '../types'
 
-// 第二个账号（奶球）的对话记录在「它的配置目录/projects」下，claude -p 每跑一次就按工作目录写一个 .jsonl。
+// 第二个账号的对话记录在「它的配置目录/projects」下，claude -p 每跑一次就按工作目录写一个 .jsonl。
 // 配置目录默认是 ~/.claude-b，可在插件设置 helperConfigDir 里改。
 // 面板只读这些本地文件，不调用任何模型，不消耗额度。
 let root = ''
@@ -15,7 +15,7 @@ const resolveRoot = async ($: EngineInterface, configured: string) => {
   return `${dir.replace(/\/+$/, '')}/projects`
 }
 const PANE = 'helper-link'
-const TITLE = '啾啾 ⇄ 奶球'
+const paneTitle = () => `${ME.name} ⇄ ${HELPER.name}`
 const TICK_MS = 1000
 const MAX_RUNS = 8
 const MAX_MESSAGES = 300
@@ -311,7 +311,7 @@ const poll = async ($: EngineInterface): Promise<{ hasNewAsk: boolean; hasChange
     const live = (await read($, runs)).filter(run => !run.isDone)
     $.ui.status(
       live.length
-        ? `奶球工作中：${live.map(run => `${run.task || '任务'}（已调用工具 ${run.toolCount} 次）`).join('；')}`
+        ? `${HELPER.name}工作中：${live.map(run => `${run.task || '任务'}（已调用工具 ${run.toolCount} 次）`).join('；')}`
         : undefined,
     )
     return { hasNewAsk, hasChange: true }
@@ -329,14 +329,14 @@ const followToEnd = async ($: EngineInterface) => {
 const openPane = async ($: EngineInterface) => {
   await poll($)
   await update($, isFollowing, () => true)
-  await $.ui.open({ id: PANE, title: TITLE })
+  await $.ui.open({ id: PANE, title: paneTitle() })
   await followToEnd($)
-  return { text: '已打开啾啾和奶球的对话面板。' }
+  return { text: `已打开${ME.name}和${HELPER.name}的对话面板。` }
 }
 
 // ---------- 画面 ----------
 
-// 两只像素小螃蟹：啾啾（主会话，橙色）和奶球（第二账号，蓝色）
+// 两只像素小螃蟹：主会话（默认叫啾啾，橙色）和第二账号（默认叫奶球，蓝色）；名字可在插件设置里改
 const crab = (body: string, disc: string, cheek: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">` +
   `<circle cx="8" cy="8" r="8" fill="${disc}"/>` +
@@ -374,13 +374,17 @@ const ERROR_BG = '#E5484D14'
 
 export const register: Register = (on, options) => {
   const configured = typeof options.helperConfigDir === 'string' ? options.helperConfigDir : ''
+  const named = (value: unknown, fallback: string) =>
+    typeof value === 'string' && value.trim() ? value.trim().slice(0, 12) : fallback
+  ME.name = named(options.myName, '啾啾')
+  HELPER.name = named(options.helperName, '奶球')
   on('session.start', async ($, e, next) => {
     root = await resolveRoot($, configured)
     // /b 好记；/helper-link 留着兼容。immediate：我干活时也能马上打开
     for (const name of ['b', 'helper-link']) {
       await $.command.register({
         name,
-        description: '打开啾啾和奶球的对话面板（奶球 = 第二个 Claude 账号）',
+        description: `打开${ME.name}和${HELPER.name}的对话面板（${HELPER.name} = 第二个 Claude 账号）`,
         immediate: true,
       })
     }
@@ -390,7 +394,7 @@ export const register: Register = (on, options) => {
       const { hasNewAsk, hasChange } = await poll($)
       if (hasNewAsk) {
         await update($, isFollowing, () => true)
-        await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
+        await $.ui.open({ id: PANE, title: paneTitle() }).catch(() => undefined)
       }
       if (hasChange) await followToEnd($)
     })
@@ -487,7 +491,7 @@ export const register: Register = (on, options) => {
     let lastDay = ''
     let lastSide: 'me' | 'helper' | '' = ''
 
-    // 奶球连续的消息（工具步骤和回复）只在第一条显示头像和名字，像聊天软件那样成组
+    // 第二账号连续的消息（工具步骤和回复）只在第一条显示头像和名字，像聊天软件那样成组
     const helperRow = (key: string, at: number, body: unknown) => {
       const isFirst = lastSide !== 'helper'
       lastSide = 'helper'

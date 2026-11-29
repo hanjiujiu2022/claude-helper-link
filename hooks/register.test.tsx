@@ -85,3 +85,12 @@ test('没有任务时显示说明', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /还没有/ }))?.text).toContain('奶球')
   await ui.unmount()
 })
+
+test('两个账号的名字可以自定义', { options: { myName: '小明', helperName: '小红' } }, async ($, on) => {
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const empty = (await ui.find({ type: 'Text', text: /还没有/ }))?.text ?? ''
+  expect(empty).toContain('小红')
+  expect(JSON.stringify(await ui.drawn())).toContain('小明')
+  expect(JSON.stringify(await ui.drawn())).not.toContain('奶球')
+  await ui.unmount()
+})

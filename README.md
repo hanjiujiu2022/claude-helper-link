@@ -23,8 +23,8 @@
 
 ### 它是做什么的
 
-你在一台电脑上登录了两个 Claude 账号：主会话（**啾啾**，橙色小螃蟹）干活时，会用命令行
-`claude -p` 把一部分执行活派给第二个账号（**奶球**，蓝色小螃蟹）。这个插件在 Claude Code
+你在一台电脑上登录了两个 Claude 账号：主会话（默认叫 **啾啾**，橙色小螃蟹）干活时，会用命令行
+`claude -p` 把一部分执行活派给第二个账号（默认叫 **奶球**，蓝色小螃蟹；名字都能改）。这个插件在 Claude Code
 旁边开一个面板，把两边的对话实时显示出来，方便你随时发现错误：
 
 - **聊天气泡**：啾啾派的任务在右边（橙色），奶球的回复在左边（蓝色，支持 Markdown）。
@@ -81,6 +81,8 @@ claude plugin install helper-link --marketplace hanjiujiu2022/claude-helper-link
 
 - 派活时面板会自动弹出。
 - 想随时查看，输入 **`/b`**（或 `/helper-link`）。
+- 两个账号的名字可以自己起：在插件设置里改 `myName`（主会话，默认「啾啾」）和
+  `helperName`（第二账号，默认「奶球」），每个最多 12 个字。
 - 第二个账号的配置目录默认是 `~/.claude-b`。如果你用的是别的目录，在插件设置里改
   `helperConfigDir`。
 
@@ -97,8 +99,9 @@ claude plugin install helper-link --marketplace hanjiujiu2022/claude-helper-link
 ### What it does
 
 You have two Claude accounts signed in on one computer. While your main session
-(**Jiujiu / 啾啾**, the orange crab) works, it hands some tasks to the second account
-(**Naiqiu / 奶球**, the blue crab) through `claude -p`. This mod opens a pane beside
+(by default **Jiujiu / 啾啾**, the orange crab) works, it hands some tasks to the second
+account (by default **Naiqiu / 奶球**, the blue crab; both names can be changed) through
+`claude -p`. This mod opens a pane beside
 Claude Code and shows that conversation live, so you can catch mistakes as they happen:
 
 - **Chat bubbles**: the task Jiujiu sends on the right (orange), Naiqiu's replies on the
@@ -158,6 +161,9 @@ In the Claude desktop app: click **+** next to the prompt box → **Plugins** �
 
 - The pane opens by itself when a task is handed off.
 - Open it any time with **`/b`** (or `/helper-link`).
+- Name the two accounts whatever you like: set `myName` (the main session, default
+  "啾啾 / Jiujiu") and `helperName` (the second account, default "奶球 / Naiqiu") in the
+  plugin's settings, up to 12 characters each.
 - The second account's config folder defaults to `~/.claude-b`. If yours is elsewhere,
   change `helperConfigDir` in the plugin's settings.
 
