@@ -1,0 +1,719 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Message, Run } from '../types'
+
+// 第二个账号（奶球）的对话记录在「它的配置目录/projects」下，claude -p 每跑一次就按工作目录写一个 .jsonl。
+// 配置目录默认是 ~/.claude-b，可在插件设置 helperConfigDir 里改。
+// 面板只读这些本地文件，不调用任何模型，不消耗额度。
+let root = ''
+
+const resolveRoot = async ($: EngineInterface, configured: string) => {
+  const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').split('\\').join('/')
+  let dir = (configured.trim() || '~/.claude-b').split('\\').join('/')
+  if (dir === '~' || dir.startsWith('~/')) dir = home + dir.slice(1)
+  return `${dir.replace(/\/+$/, '')}/projects`
+}
+const PANE = 'helper-link'
+const TITLE = '啾啾 ⇄ 奶球'
+const TICK_MS = 1000
+const MAX_RUNS = 8
+const MAX_MESSAGES = 300
+const CHUNK = 3 * 1024 * 1024
+const SKIP_OLDER_MS = 24 * 3600 * 1000
+
+// 形状标签变了，旧版本存的值会被丢弃，偏移也一起重置，于是旧记录按新格式重新解析一遍
+const runs = atom({ plugin: 'helper-link', key: 'runs' } as const, [] as Run[], { shape: 'runs-4' })
+const offsets = atom({ plugin: 'helper-link', key: 'offsets' } as const, {} as Record<string, number>, {
+  shape: 'offsets-4',
+})
+const selected = atom({ plugin: 'helper-link', key: 'selected' } as const, '', { shape: 'selected-1' })
+const expanded = atom({ plugin: 'helper-link', key: 'expanded' } as const, [] as string[], { shape: 'expanded-1' })
+const isFollowing = atom({ plugin: 'helper-link', key: 'isFollowing' } as const, true, { shape: 'following-1' })
+
+// ---------- 小工具 ----------
+
+const utf8Length = (text: string): number => {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4
+      i++
+    } else bytes += 3
+  }
+  return bytes
+}
+
+const clip = (text: string, most: number): string =>
+  text.length > most ? `${text.slice(0, most)}\n…（还有 ${text.length - most} 字）` : text
+
+const pad = (n: number) => String(n).padStart(2, '0')
+const hhmm = (ms: number) => {
+  if (!ms) return ''
+  const at = new Date(ms)
+  return `${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
+const span = (ms: number) => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s} 秒`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m} 分 ${s % 60} 秒`
+  return `${Math.floor(m / 60)} 小时 ${m % 60} 分`
+}
+
+const textOf = (content: unknown): string => {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map(part =>
+      part && typeof part === 'object' && (part as { type?: string }).type === 'text'
+        ? String((part as { text?: unknown }).text ?? '')
+        : '',
+    )
+    .filter(Boolean)
+    .join('\n')
+}
+
+const TOOL_NAMES: Record<string, string> = {
+  Bash: '运行命令',
+  PowerShell: '运行命令',
+  Read: '读取',
+  Write: '写入',
+  Edit: '修改',
+  Grep: '搜索',
+  Glob: '查找文件',
+  WebFetch: '读网页',
+  WebSearch: '搜索网络',
+  Agent: '派子任务',
+  Task: '派子任务',
+  NotebookEdit: '修改笔记本',
+  TodoWrite: '更新待办',
+}
+
+const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path
+
+const toolDetail = (input: Record<string, unknown>): string => {
+  const pick = (key: string) => (typeof input[key] === 'string' ? (input[key] as string) : '')
+  return (
+    pick('description') ||
+    (pick('file_path') && baseName(pick('file_path'))) ||
+    pick('command') ||
+    pick('pattern') ||
+    pick('url') ||
+    pick('query') ||
+    pick('prompt')
+  ).split('\n')[0] ?? ''
+}
+
+const toolCommand = (input: Record<string, unknown>): string =>
+  typeof input.command === 'string' && typeof input.description === 'string' ? input.command : ''
+
+// ---------- 解析一行记录 ----------
+
+type Parsed = {
+  messages: Message[]
+  results: Array<{ toolId: string; text: string; isFailed: boolean }>
+  cwd?: string
+  isDone?: boolean
+  isNewAsk?: boolean
+  costUsd?: number
+}
+
+const parseLine = (line: string): Parsed => {
+  const out: Parsed = { messages: [], results: [] }
+  let row: Record<string, any>
+  try {
+    row = JSON.parse(line)
+  } catch {
+    return out
+  }
+  const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) || 0 : 0
+  if (typeof row.cwd === 'string') out.cwd = row.cwd
+
+  if (row.type === 'cost-state') {
+    out.isDone = true
+    if (typeof row.totalCostUSD === 'number') out.costUsd = row.totalCostUSD
+    return out
+  }
+
+  if (row.type === 'user' && !row.isMeta && row.message) {
+    const content = row.message.content
+    if (Array.isArray(content) && content.some((p: any) => p?.type === 'tool_result')) {
+      for (const part of content) {
+        if (part?.type !== 'tool_result') continue
+        out.results.push({
+          toolId: String(part.tool_use_id ?? ''),
+          text: clip(textOf(part.content).trim(), 1500) || '（无输出）',
+          isFailed: Boolean(part.is_error),
+        })
+      }
+      return out
+    }
+    const text = textOf(content).trim()
+    const command = /<command-name>(.*?)<\/command-name>/.exec(text)
+    if (command) out.messages.push({ kind: 'note', at, text: `执行了 ${command[1]}` })
+    else if (text && !text.startsWith('<local-command')) {
+      out.messages.push({ kind: 'ask', at, text: clip(text, 6000) })
+      out.isNewAsk = true
+    }
+    return out
+  }
+
+  if (row.type === 'assistant' && row.message) {
+    const isError = Boolean(row.isApiErrorMessage || row.error)
+    const content = row.message.content
+    const parts = Array.isArray(content) ? content : [{ type: 'text', text: textOf(content) }]
+    for (const part of parts) {
+      if (part?.type === 'text') {
+        const text = String(part.text ?? '').trim()
+        if (text) out.messages.push({ kind: isError ? 'error' : 'reply', at, text: clip(text, 8000) })
+      } else if (part?.type === 'tool_use') {
+        const input = (part.input ?? {}) as Record<string, unknown>
+        const name = String(part.name ?? '工具')
+        out.messages.push({
+          kind: 'tool',
+          at,
+          toolId: String(part.id ?? ''),
+          toolName: name,
+          text: clip(toolDetail(input), 200),
+          result: toolCommand(input) ? `$ ${clip(toolCommand(input), 600)}` : undefined,
+        })
+      }
+    }
+    return out
+  }
+
+  if (row.type === 'system' && (row.level === 'error' || row.subtype === 'api_error')) {
+    out.messages.push({ kind: 'error', at, text: clip(String(row.content ?? row.error ?? '系统错误'), 800) })
+  }
+  return out
+}
+
+// ---------- 轮询本地记录 ----------
+
+let isBusy = false
+
+const poll = async ($: EngineInterface): Promise<{ hasNewAsk: boolean; hasChange: boolean }> => {
+  const none = { hasNewAsk: false, hasChange: false }
+  if (isBusy || !root) return none
+  isBusy = true
+  let hasNewAsk = false
+  try {
+    if (!(await $.fs.exists(root))) return none
+    const now = await $.clock.now()
+    const seen = { ...(await read($, offsets)) }
+    let isOffsetChanged = false
+    const updates: Array<{ id: string; parsed: Parsed[] }> = []
+
+    for (const dir of await $.fs.list(root)) {
+      if (dir.kind !== 'dir') continue
+      const folder = `${root}/${dir.name}`
+      for (const file of await $.fs.list(folder)) {
+        if (file.kind !== 'file' || !file.name.endsWith('.jsonl')) continue
+        const path = `${folder}/${file.name}`
+        const known = seen[path]
+        if (known === undefined && now - file.mtimeMs > SKIP_OLDER_MS) {
+          seen[path] = file.size
+          isOffsetChanged = true
+          continue
+        }
+        let at = known ?? 0
+        if (file.size < at) at = 0
+        if (file.size === at) continue
+        const parsed: Parsed[] = []
+        while (at < file.size) {
+          const length = Math.min(CHUNK, file.size - at)
+          const text = (await $.fs.read(path, { offset: at, length })) as string
+          const cut = text.lastIndexOf('\n')
+          if (cut < 0) {
+            if (length < CHUNK) break // 最后一行还没写完，下次再读
+            at += length
+            continue
+          }
+          const whole = text.slice(0, cut + 1)
+          for (const line of whole.split('\n')) if (line.trim()) parsed.push(parseLine(line))
+          at += utf8Length(whole)
+        }
+        seen[path] = at
+        isOffsetChanged = true
+        const useful = parsed.filter(p => p.messages.length || p.results.length || p.isDone)
+        if (useful.length) updates.push({ id: file.name.replace(/\.jsonl$/, ''), parsed: useful })
+      }
+    }
+
+    if (isOffsetChanged) await update($, offsets, () => seen)
+    if (!updates.length) return none
+
+    let newest = ''
+    await update($, runs, list => {
+      const next = list.map(run => ({ ...run, messages: run.messages.map(m => ({ ...m })) }))
+      for (const { id, parsed } of updates) {
+        let run = next.find(one => one.id === id)
+        if (!run) {
+          if (!parsed.some(p => p.messages.length)) continue
+          run = {
+            id,
+            cwd: '',
+            task: '',
+            startedAt: 0,
+            endedAt: 0,
+            touchedAt: now,
+            isDone: false,
+            costUsd: 0,
+            toolCount: 0,
+            messages: [],
+          }
+          next.push(run)
+        }
+        for (const p of parsed) {
+          if (p.cwd) run.cwd = p.cwd
+          if (p.isNewAsk) {
+            run.isDone = false
+            run.endedAt = 0
+            hasNewAsk = true
+          }
+          for (const message of p.messages) {
+            if (message.kind === 'note' && !run.task) {
+              run.task = message.text.replace('执行了 ', '')
+              run.startedAt = message.at
+            }
+            if (message.kind === 'ask' && (!run.task || run.task.startsWith('/'))) {
+              run.task = (message.text.split('\n')[0] ?? '').slice(0, 30)
+              run.startedAt = message.at
+            }
+            if (message.kind === 'tool') run.toolCount++
+            run.messages.push(message)
+          }
+          for (const result of p.results) {
+            const tool = [...run.messages].reverse().find(m => m.kind === 'tool' && m.toolId === result.toolId)
+            if (!tool) continue
+            tool.isAnswered = true
+            tool.isFailed = result.isFailed
+            tool.result = tool.result ? `${tool.result}\n\n${result.text}` : result.text
+          }
+          if (p.isDone) {
+            run.isDone = true
+            run.endedAt = run.messages[run.messages.length - 1]?.at || now
+          }
+          if (p.costUsd !== undefined) run.costUsd = p.costUsd
+        }
+        run.messages = run.messages.slice(-MAX_MESSAGES)
+        run.touchedAt = now
+        newest = id
+      }
+      return next.sort((a, b) => a.touchedAt - b.touchedAt).slice(-MAX_RUNS)
+    })
+    if (newest && hasNewAsk) await update($, selected, () => newest)
+
+    const live = (await read($, runs)).filter(run => !run.isDone)
+    $.ui.status(
+      live.length
+        ? `奶球工作中：${live.map(run => `${run.task || '任务'}（已调用工具 ${run.toolCount} 次）`).join('；')}`
+        : undefined,
+    )
+    return { hasNewAsk, hasChange: true }
+  } finally {
+    isBusy = false
+  }
+}
+
+const followToEnd = async ($: EngineInterface) => {
+  if (!(await read($, isFollowing))) return
+  const panes = await $.ui.panes()
+  if (panes.some(pane => pane.id === PANE)) await $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
+}
+
+const openPane = async ($: EngineInterface) => {
+  await poll($)
+  await update($, isFollowing, () => true)
+  await $.ui.open({ id: PANE, title: TITLE })
+  await followToEnd($)
+  return { text: '已打开啾啾和奶球的对话面板。' }
+}
+
+// ---------- 画面 ----------
+
+// 两只像素小螃蟹：啾啾（主会话，橙色）和奶球（第二账号，蓝色）
+const crab = (body: string, disc: string, cheek: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">` +
+  `<circle cx="8" cy="8" r="8" fill="${disc}"/>` +
+  `<rect x="3" y="5" width="10" height="5" fill="${body}"/>` +
+  `<rect x="1" y="6" width="2" height="2" fill="${body}"/>` +
+  `<rect x="13" y="6" width="2" height="2" fill="${body}"/>` +
+  `<rect x="4" y="10" width="1" height="2" fill="${body}"/>` +
+  `<rect x="6" y="10" width="1" height="2" fill="${body}"/>` +
+  `<rect x="9" y="10" width="1" height="2" fill="${body}"/>` +
+  `<rect x="11" y="10" width="1" height="2" fill="${body}"/>` +
+  `<rect x="5" y="6" width="1" height="2" fill="#2B2B2B"/>` +
+  `<rect x="10" y="6" width="1" height="2" fill="#2B2B2B"/>` +
+  `<rect x="4" y="8" width="1" height="1" fill="${cheek}"/>` +
+  `<rect x="11" y="8" width="1" height="1" fill="${cheek}"/>` +
+  `</svg>`
+
+const ME = { name: '啾啾', color: '#D97757', svg: crab('#D97757', '#FBE7DF', '#F6B8A6') }
+const HELPER = {
+  name: '奶球',
+  color: '#4C8DF6',
+  bubble: '#4C8DF61A',
+  border: '#4C8DF655',
+  svg: crab('#4C8DF6', '#E1ECFD', '#A9C8FB'),
+}
+const shortTask = (task: string) => {
+  const name = task || '任务'
+  return name.length > 12 ? `${name.slice(0, 11)}…` : name
+}
+const BLANK_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#FFFFFF" fill-opacity="0"/></svg>'
+const TOOL_BG = '#8080800F'
+const TOOL_BORDER = '#80808033'
+const CODE_BG = '#80808014'
+const ERROR_BG = '#E5484D14'
+
+export const register: Register = (on, options) => {
+  const configured = typeof options.helperConfigDir === 'string' ? options.helperConfigDir : ''
+  on('session.start', async ($, e, next) => {
+    root = await resolveRoot($, configured)
+    // /b 好记；/helper-link 留着兼容。immediate：我干活时也能马上打开
+    for (const name of ['b', 'helper-link']) {
+      await $.command.register({
+        name,
+        description: '打开啾啾和奶球的对话面板（奶球 = 第二个 Claude 账号）',
+        immediate: true,
+      })
+    }
+    // 启动时先读一遍旧记录但不弹面板；之后有新任务派过去才自动弹出
+    await poll($)
+    $.clock.every(TICK_MS, async () => {
+      const { hasNewAsk, hasChange } = await poll($)
+      if (hasNewAsk) {
+        await update($, isFollowing, () => true)
+        await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
+      }
+      if (hasChange) await followToEnd($)
+    })
+    return next(e)
+  })
+
+  on('command.run', { command: 'b' }, openPane)
+  on('command.run', { command: 'helper-link' }, openPane)
+
+  // 往上翻就暂停自动跟随，翻回底部再恢复
+  on('ui.scroll', async ($, e, next) => {
+    const result = await next(e)
+    if (e.requestId === PANE && e.origin.kind === 'person') {
+      const isAtEnd = e.offset + e.bodyRows >= e.contentRows - 1
+      if ((await read($, isFollowing)) !== isAtEnd) await update($, isFollowing, () => isAtEnd)
+    }
+    return result
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const elements = $.ui.resolve(e)
+    const { Box, Text, Button, Markdown, Progress } = elements
+    // 终端没有 Svg，就用 🦀 文字头像代替
+    const Svg = 'Svg' in elements ? elements.Svg : undefined
+    const list = await read($, runs)
+    const chosenId = await read($, selected)
+    const open = new Set(await read($, expanded))
+    const following = await read($, isFollowing)
+    const ordered = [...list].reverse()
+    const run = ordered.find(one => one.id === chosenId) ?? ordered[0]
+    const width = e.props.bodyColumns
+
+    const avatar = (who: 'me' | 'helper', size = 30) =>
+      Svg ? (
+        <Svg
+          source={who === 'me' ? ME.svg : HELPER.svg}
+          alt={who === 'me' ? `${ME.name}的头像` : `${HELPER.name}的头像`}
+          width={size}
+          height={size}
+        />
+      ) : (
+        <Text color={who === 'me' ? ME.color : HELPER.color}>🦀</Text>
+      )
+    const spacer = (size = 30) => (Svg ? <Svg source={BLANK_SVG} alt="留白" width={size} height={size} /> : <Text>{'  '}</Text>)
+
+    if (!run) {
+      return (
+        <Box flexDirection="column" alignItems="center" paddingY={2} gap={1}>
+          <Box flexDirection="row" gap={2} alignItems="center">
+            {avatar('me', 48)}
+            <Text dimColor>⇄</Text>
+            {avatar('helper', 48)}
+          </Box>
+          <Text size="heading" weight="semibold">
+            {ME.name} 和 {HELPER.name}
+          </Text>
+          <Text dimColor>还没有派给{HELPER.name}的任务。</Text>
+          <Text dimColor size="footnote">
+            {ME.name}派活后，这里会像聊天窗口一样实时显示两只小螃蟹的对话。
+          </Text>
+        </Box>
+      )
+    }
+
+    const elapsed = (run.endedAt || run.messages[run.messages.length - 1]?.at || run.startedAt) - run.startedAt
+    const statusText = run.isDone
+      ? `已完成 · 用时 ${span(elapsed)} · 工具 ${run.toolCount} 次${run.costUsd ? ` · 约 $${run.costUsd.toFixed(2)}` : ''}`
+      : `工作中 · 已用 ${span(elapsed)} · 工具 ${run.toolCount} 次`
+
+    // 最小化成小窗时只显示一眼能看懂的状态
+    if (e.props.placement === 'widget') {
+      const last = [...run.messages].reverse().find(m => m.kind !== 'note')
+      return (
+        <Box flexDirection="row" gap={1} paddingX={1} alignItems="center">
+          {avatar('helper', 28)}
+          <Box flexDirection="column" flexShrink={1}>
+            <Text weight="semibold" color={run.isDone ? 'success' : HELPER.color} wrap="truncate-end">
+              {HELPER.name} · {run.isDone ? '已完成' : '工作中'}
+            </Text>
+            <Text dimColor size="footnote" maxLines={2}>
+              {last
+                ? last.kind === 'tool'
+                  ? `${TOOL_NAMES[last.toolName ?? ''] ?? last.toolName} ${last.text}`
+                  : last.text
+                : statusText}
+            </Text>
+          </Box>
+        </Box>
+      )
+    }
+
+    const bubbleMax = width >= 70 ? '78%' : '86%'
+    const rows: unknown[] = []
+    let lastDay = ''
+    let lastSide: 'me' | 'helper' | '' = ''
+
+    // 奶球连续的消息（工具步骤和回复）只在第一条显示头像和名字，像聊天软件那样成组
+    const helperRow = (key: string, at: number, body: unknown) => {
+      const isFirst = lastSide !== 'helper'
+      lastSide = 'helper'
+      rows.push(
+        <Box key={key} flexDirection="row" gap={1} alignItems="flex-start" marginTop={isFirst ? 1 : 0}>
+          {isFirst ? avatar('helper') : spacer()}
+          <Box flexDirection="column" flexShrink={1} width={bubbleMax}>
+            {isFirst && (
+              <Text size="caption" color={HELPER.color} weight="semibold">
+                {HELPER.name}
+                <Text dimColor size="caption" weight="regular">
+                  {'  '}
+                  {hhmm(at)}
+                </Text>
+              </Text>
+            )}
+            {body as never}
+          </Box>
+        </Box>,
+      )
+    }
+
+    run.messages.forEach((m, index) => {
+      const key = `${run.id}-${index}`
+      const day = m.at ? new Date(m.at).toDateString() : ''
+      if (day && lastDay && day !== lastDay) {
+        const at = new Date(m.at)
+        rows.push(
+          <Box key={`${key}-day`} justifyContent="center" marginY={1}>
+            <Text dimColor size="caption">{`${at.getMonth() + 1} 月 ${at.getDate()} 日`}</Text>
+          </Box>,
+        )
+        lastSide = ''
+      }
+      if (day) lastDay = day
+
+      if (m.kind === 'ask') {
+        lastSide = 'me'
+        rows.push(
+          <Box key={key} flexDirection="row" gap={1} justifyContent="flex-end" alignItems="flex-start" marginTop={1}>
+            <Box flexDirection="column" alignItems="flex-end" flexShrink={1} width={bubbleMax}>
+              <Text size="caption">
+                <Text dimColor size="caption">
+                  {hhmm(m.at)}
+                  {'  '}
+                </Text>
+                <Text size="caption" color={ME.color} weight="semibold">
+                  {ME.name}
+                </Text>
+              </Text>
+              <Box backgroundColor={ME.color} borderStyle="round" borderColor={ME.color} paddingX={2} paddingY={1}>
+                <Text color="#FFFFFF">{m.text}</Text>
+              </Box>
+            </Box>
+            {avatar('me')}
+          </Box>,
+        )
+      } else if (m.kind === 'reply' || m.kind === 'error') {
+        const isError = m.kind === 'error'
+        helperRow(
+          key,
+          m.at,
+          <Box
+            flexDirection="column"
+            backgroundColor={isError ? ERROR_BG : HELPER.bubble}
+            borderStyle="round"
+            borderColor={isError ? 'error' : HELPER.border}
+            paddingX={2}
+            paddingY={1}
+          >
+            {isError ? <Text color="error">⚠ {m.text}</Text> : <Markdown text={m.text} />}
+          </Box>,
+        )
+      } else if (m.kind === 'tool') {
+        const isOpen = open.has(key)
+        const icon = !m.isAnswered ? '◌' : m.isFailed ? '✗' : '✓'
+        const iconColor = !m.isAnswered ? HELPER.color : m.isFailed ? 'error' : 'success'
+        helperRow(
+          key,
+          m.at,
+          <Box flexDirection="column" backgroundColor={TOOL_BG} borderStyle="round" borderColor={TOOL_BORDER} paddingX={1}>
+            <Button
+              key={`tool-${key}`}
+              plain
+              onPress={async () => {
+                await update($, expanded, ids =>
+                  ids.includes(key) ? ids.filter(id => id !== key) : [...ids, key].slice(-50),
+                )
+              }}
+            >
+              <Text color={iconColor}>{icon} </Text>
+              <Text weight="medium" size="footnote">
+                {TOOL_NAMES[m.toolName ?? ''] ?? m.toolName}{' '}
+              </Text>
+              <Text dimColor size="footnote">
+                {m.text}
+              </Text>
+              <Text dimColor size="caption">{isOpen ? '  收起 ▾' : '  详情 ▸'}</Text>
+            </Button>
+            {isOpen && m.result && (
+              <Box paddingX={1} backgroundColor={CODE_BG} borderStyle="round" borderColor={TOOL_BORDER}>
+                <Text mono size="footnote" color={m.isFailed ? 'error' : undefined} dimColor={!m.isFailed}>
+                  {m.result}
+                </Text>
+              </Box>
+            )}
+          </Box>,
+        )
+      } else {
+        lastSide = ''
+        rows.push(
+          <Box key={key} justifyContent="center" marginY={1}>
+            <Text dimColor size="caption">{m.text}</Text>
+          </Box>,
+        )
+      }
+    })
+
+    if (!run.isDone) {
+      helperRow(
+        `${run.id}-typing`,
+        run.messages[run.messages.length - 1]?.at ?? 0,
+        <Box
+          flexDirection="column"
+          backgroundColor={HELPER.bubble}
+          borderStyle="round"
+          borderColor={HELPER.border}
+          paddingX={2}
+          paddingY={1}
+          width={24}
+        >
+          <Text dimColor size="footnote">正在工作…</Text>
+          <Progress label={`${HELPER.name}正在工作`} color={HELPER.color} />
+        </Box>,
+      )
+    }
+
+    return (
+      <Box flexDirection="column" paddingX={1}>
+        {/* 顶部：两只小螃蟹 + 状态 */}
+        <Box
+          flexDirection="row"
+          alignItems="center"
+          gap={1}
+          paddingX={1}
+          paddingY={1}
+          borderStyle="round"
+          borderColor={TOOL_BORDER}
+          backgroundColor={TOOL_BG}
+        >
+          {avatar('me', 34)}
+          <Text dimColor>⇄</Text>
+          {avatar('helper', 34)}
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} marginLeft={1}>
+            <Text weight="semibold" wrap="truncate-end">
+              <Text weight="semibold" color={ME.color}>{ME.name}</Text>
+              <Text dimColor> 派活给 </Text>
+              <Text weight="semibold" color={HELPER.color}>{HELPER.name}</Text>
+            </Text>
+            <Text size="caption" color={run.isDone ? 'success' : HELPER.color} wrap="truncate-end">
+              {run.isDone ? '✓ ' : '● '}
+              {statusText}
+            </Text>
+          </Box>
+        </Box>
+
+        {/* 任务切换 */}
+        {ordered.length > 1 && (
+          <Box flexDirection="row" flexWrap="wrap" columnGap={2} marginTop={1} paddingX={1}>
+            {ordered.map(one => {
+              const isCurrent = one.id === run.id
+              return (
+                <Button
+                  key={`run-${one.id}`}
+                  plain
+                  onPress={async () => {
+                    await update($, selected, () => one.id)
+                    await update($, isFollowing, () => true)
+                  }}
+                >
+                  <Text
+                    color={isCurrent ? HELPER.color : undefined}
+                    weight={isCurrent ? 'semibold' : 'regular'}
+                    underline={isCurrent}
+                    dimColor={!isCurrent}
+                    size="footnote"
+                  >
+                    {`${one.isDone ? '✓' : '●'} ${shortTask(one.task)}`}
+                  </Text>
+                </Button>
+              )
+            })}
+          </Box>
+        )}
+
+        <Box paddingX={1}>
+          <Text dimColor size="caption" wrap="truncate-end">
+            {`工作目录：${baseName(run.cwd) || '—'}`}
+          </Text>
+        </Box>
+
+        {rows as never}
+
+        {run.isDone && (
+          <Box justifyContent="center" marginY={1}>
+            <Text dimColor size="caption">
+              — {HELPER.name}{statusText} —
+            </Text>
+          </Box>
+        )}
+
+        {!following && (
+          <Box justifyContent="center" marginTop={1}>
+            <Button
+              key="follow"
+              variant="secondary"
+              onPress={async () => {
+                await update($, isFollowing, () => true)
+                await $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
+              }}
+            >
+              ↓ 回到最新
+            </Button>
+          </Box>
+        )}
+      </Box>
+    )
+  })
+}

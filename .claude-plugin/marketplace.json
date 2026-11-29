@@ -1,0 +1,5 @@
+{
+  "name": "claude-helper-link",
+  "owner": { "name": "hanjiujiu2022" },
+  "plugins": [{ "name": "helper-link", "source": "./" }]
+}
