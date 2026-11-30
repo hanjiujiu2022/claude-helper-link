@@ -1,18 +1,22 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Message, Run } from '../types'
+import type { Limit, Limits, Message, Run } from '../types'
+import { contextWindowFor, findClaude, formatReset, formatTokens, limitsFromReport, parseUsageText } from './usage'
 
 // 第二个账号的对话记录在「它的配置目录/projects」下，claude -p 每跑一次就按工作目录写一个 .jsonl。
 // 配置目录默认是 ~/.claude-b，可在插件设置 helperConfigDir 里改。
 // 面板只读这些本地文件，不调用任何模型，不消耗额度。
 let root = ''
+let configDir = ''
+let home = ''
 
 const resolveRoot = async ($: EngineInterface, configured: string) => {
-  const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').split('\\').join('/')
+  home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').split('\\').join('/')
   let dir = (configured.trim() || '~/.claude-b').split('\\').join('/')
   if (dir === '~' || dir.startsWith('~/')) dir = home + dir.slice(1)
-  return `${dir.replace(/\/+$/, '')}/projects`
+  configDir = dir.replace(/\/+$/, '')
+  return `${configDir}/projects`
 }
 const PANE = 'helper-link'
 const paneTitle = () => `${ME.name} ⇄ ${HELPER.name}`
@@ -23,10 +27,17 @@ const CHUNK = 3 * 1024 * 1024
 const SKIP_OLDER_MS = 24 * 3600 * 1000
 
 // 形状标签变了，旧版本存的值会被丢弃，偏移也一起重置，于是旧记录按新格式重新解析一遍
-const runs = atom({ plugin: 'helper-link', key: 'runs' } as const, [] as Run[], { shape: 'runs-4' })
+const runs = atom({ plugin: 'helper-link', key: 'runs' } as const, [] as Run[], { shape: 'runs-5' })
 const offsets = atom({ plugin: 'helper-link', key: 'offsets' } as const, {} as Record<string, number>, {
-  shape: 'offsets-4',
+  shape: 'offsets-5',
 })
+const limits = atom(
+  { plugin: 'helper-link', key: 'limits' } as const,
+  { items: [], checkedAt: 0, error: '' } as Limits,
+  { shape: 'limits-1' },
+)
+// 限额每 5 分钟查一次；任务做完、打开面板时也会补查
+const USAGE_MS = 5 * 60 * 1000
 const selected = atom({ plugin: 'helper-link', key: 'selected' } as const, '', { shape: 'selected-1' })
 const expanded = atom({ plugin: 'helper-link', key: 'expanded' } as const, [] as string[], { shape: 'expanded-1' })
 const isFollowing = atom({ plugin: 'helper-link', key: 'isFollowing' } as const, true, { shape: 'following-1' })
@@ -120,6 +131,8 @@ type Parsed = {
   isDone?: boolean
   isNewAsk?: boolean
   costUsd?: number
+  context?: { tokens: number; model: string }
+  limits?: Limit[]
 }
 
 const parseLine = (line: string): Parsed => {
@@ -132,6 +145,11 @@ const parseLine = (line: string): Parsed => {
   }
   const at = typeof row.timestamp === 'string' ? Date.parse(row.timestamp) || 0 : 0
   if (typeof row.cwd === 'string') out.cwd = row.cwd
+  // 手动执行 /usage 时，记录里会留下带准确重置时间的限额数据
+  if (row.usageReport) {
+    const found = limitsFromReport(row.usageReport)
+    if (found.length) out.limits = found
+  }
 
   if (row.type === 'cost-state') {
     out.isDone = true
@@ -164,6 +182,17 @@ const parseLine = (line: string): Parsed => {
 
   if (row.type === 'assistant' && row.message) {
     const isError = Boolean(row.isApiErrorMessage || row.error)
+    // 这次回复送进模型的全部 token（含缓存）+ 输出，就是当前上下文的大小
+    const usage = row.message.usage
+    if (usage && typeof usage === 'object' && !row.isSidechain) {
+      const num = (v: unknown) => (typeof v === 'number' ? v : 0)
+      const tokens =
+        num(usage.input_tokens) +
+        num(usage.cache_creation_input_tokens) +
+        num(usage.cache_read_input_tokens) +
+        num(usage.output_tokens)
+      if (tokens > 0) out.context = { tokens, model: String(row.message.model ?? '') }
+    }
     const content = row.message.content
     const parts = Array.isArray(content) ? content : [{ type: 'text', text: textOf(content) }]
     for (const part of parts) {
@@ -196,11 +225,14 @@ const parseLine = (line: string): Parsed => {
 
 let isBusy = false
 
-const poll = async ($: EngineInterface): Promise<{ hasNewAsk: boolean; hasChange: boolean }> => {
-  const none = { hasNewAsk: false, hasChange: false }
+type PollResult = { hasNewAsk: boolean; hasChange: boolean; hasFinished: boolean }
+
+const poll = async ($: EngineInterface): Promise<PollResult> => {
+  const none = { hasNewAsk: false, hasChange: false, hasFinished: false }
   if (isBusy || !root) return none
   isBusy = true
   let hasNewAsk = false
+  let hasFinished = false
   try {
     if (!(await $.fs.exists(root))) return none
     const now = await $.clock.now()
@@ -239,7 +271,7 @@ const poll = async ($: EngineInterface): Promise<{ hasNewAsk: boolean; hasChange
         }
         seen[path] = at
         isOffsetChanged = true
-        const useful = parsed.filter(p => p.messages.length || p.results.length || p.isDone)
+        const useful = parsed.filter(p => p.messages.length || p.results.length || p.isDone || p.context || p.limits)
         if (useful.length) updates.push({ id: file.name.replace(/\.jsonl$/, ''), parsed: useful })
       }
     }
@@ -265,6 +297,8 @@ const poll = async ($: EngineInterface): Promise<{ hasNewAsk: boolean; hasChange
             costUsd: 0,
             toolCount: 0,
             messages: [],
+            contextTokens: 0,
+            model: '',
           }
           next.push(run)
         }
@@ -295,10 +329,15 @@ const poll = async ($: EngineInterface): Promise<{ hasNewAsk: boolean; hasChange
             tool.result = tool.result ? `${tool.result}\n\n${result.text}` : result.text
           }
           if (p.isDone) {
+            if (!run.isDone) hasFinished = true
             run.isDone = true
             run.endedAt = run.messages[run.messages.length - 1]?.at || now
           }
           if (p.costUsd !== undefined) run.costUsd = p.costUsd
+          if (p.context) {
+            run.contextTokens = p.context.tokens
+            if (p.context.model) run.model = p.context.model
+          }
         }
         run.messages = run.messages.slice(-MAX_MESSAGES)
         run.touchedAt = now
@@ -308,13 +347,16 @@ const poll = async ($: EngineInterface): Promise<{ hasNewAsk: boolean; hasChange
     })
     if (newest && hasNewAsk) await update($, selected, () => newest)
 
+    const reported = updates.flatMap(u => u.parsed).filter(p => p.limits?.length).pop()?.limits
+    if (reported) await update($, limits, () => ({ items: reported, checkedAt: now, error: '' }))
+
     const live = (await read($, runs)).filter(run => !run.isDone)
     $.ui.status(
       live.length
         ? `${HELPER.name}工作中：${live.map(run => `${run.task || '任务'}（已调用工具 ${run.toolCount} 次）`).join('；')}`
         : undefined,
     )
-    return { hasNewAsk, hasChange: true }
+    return { hasNewAsk, hasChange: true, hasFinished }
   } finally {
     isBusy = false
   }
@@ -326,8 +368,39 @@ const followToEnd = async ($: EngineInterface) => {
   if (panes.some(pane => pane.id === PANE)) await $.ui.scroll({ in: PANE, to: 'end' }).catch(() => undefined)
 }
 
+// ---------- 查限额（不耗额度） ----------
+
+let isCheckingUsage = false
+let claudeOption = ''
+
+const refreshUsage = async ($: EngineInterface) => {
+  if (isCheckingUsage || !configDir) return
+  isCheckingUsage = true
+  try {
+    const now = await $.clock.now()
+    const exe = await findClaude($, home, claudeOption)
+    // HELPER_LINK_CHILD：子进程里如果也加载了这个插件，就让它什么都不做，免得层层套娃
+    const { exitCode, stdout, stderr } = await $.process.run(
+      [exe, '-p', '/usage', '--no-session-persistence'],
+      { cwd: configDir, env: { CLAUDE_CONFIG_DIR: configDir, HELPER_LINK_CHILD: '1' }, timeoutMs: 60_000 },
+    )
+    const items = parseUsageText(stdout, now)
+    if (items.length) await update($, limits, () => ({ items, checkedAt: now, error: '' }))
+    else {
+      const why = (stderr || stdout).trim().split('\n').pop() || `退出码 ${exitCode}`
+      await update($, limits, held => ({ ...held, checkedAt: now, error: why.slice(0, 120) }))
+    }
+  } catch (error) {
+    const now = await $.clock.now()
+    await update($, limits, held => ({ ...held, checkedAt: now, error: String(error).slice(0, 120) }))
+  } finally {
+    isCheckingUsage = false
+  }
+}
+
 const openPane = async ($: EngineInterface) => {
   await poll($)
+  if ((await $.clock.now()) - (await read($, limits)).checkedAt > 60_000) void refreshUsage($)
   await update($, isFollowing, () => true)
   await $.ui.open({ id: PANE, title: paneTitle() })
   await followToEnd($)
@@ -367,6 +440,7 @@ const shortTask = (task: string) => {
 }
 const BLANK_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#FFFFFF" fill-opacity="0"/></svg>'
+const WARN = '#E8A33B'
 const TOOL_BG = '#8080800F'
 const TOOL_BORDER = '#80808033'
 const CODE_BG = '#80808014'
@@ -378,7 +452,10 @@ export const register: Register = (on, options) => {
     typeof value === 'string' && value.trim() ? value.trim().slice(0, 12) : fallback
   ME.name = named(options.myName, '啾啾')
   HELPER.name = named(options.helperName, '奶球')
+  claudeOption = typeof options.claudePath === 'string' ? options.claudePath : ''
   on('session.start', async ($, e, next) => {
+    // 查限额时起的子进程里不用再开面板
+    if (await $.env.get('HELPER_LINK_CHILD')) return next(e)
     root = await resolveRoot($, configured)
     // /b 好记；/helper-link 留着兼容。immediate：我干活时也能马上打开
     for (const name of ['b', 'helper-link']) {
@@ -391,13 +468,16 @@ export const register: Register = (on, options) => {
     // 启动时先读一遍旧记录但不弹面板；之后有新任务派过去才自动弹出
     await poll($)
     $.clock.every(TICK_MS, async () => {
-      const { hasNewAsk, hasChange } = await poll($)
+      const { hasNewAsk, hasChange, hasFinished } = await poll($)
       if (hasNewAsk) {
         await update($, isFollowing, () => true)
         await $.ui.open({ id: PANE, title: paneTitle() }).catch(() => undefined)
       }
       if (hasChange) await followToEnd($)
+      if (hasFinished) void refreshUsage($)
     })
+    void refreshUsage($)
+    $.clock.every(USAGE_MS, () => refreshUsage($))
     return next(e)
   })
 
@@ -423,9 +503,40 @@ export const register: Register = (on, options) => {
     const chosenId = await read($, selected)
     const open = new Set(await read($, expanded))
     const following = await read($, isFollowing)
-    const ordered = [...list].reverse()
+    const quota = await read($, limits)
+    // 只查了限额（/usage）的会话不算任务，不进标签
+    const ordered = [...list].reverse().filter(one => one.messages.some(m => m.kind === 'ask'))
     const run = ordered.find(one => one.id === chosenId) ?? ordered[0]
     const width = e.props.bodyColumns
+    const now = Date.now()
+
+    const levelColor = (percent: number) => (percent >= 90 ? 'error' : percent >= 70 ? WARN : HELPER.color)
+    const meter = (key: string, label: string, percent: number, value: number, max: number, figure: string, note: string) => (
+      <Box key={key} flexDirection="column" gap={0}>
+        <Box flexDirection="row" gap={1} alignItems="center">
+          <Text size="footnote" weight="semibold">{label}</Text>
+          <Text size="footnote" weight="semibold" color={levelColor(percent)}>{figure}</Text>
+          <Box flexGrow={1} flexShrink={1} justifyContent="flex-end">
+            <Text size="caption" dimColor wrap="truncate-end">{note}</Text>
+          </Box>
+        </Box>
+        <Progress label={label} value={value} max={max} valueText={figure} color={levelColor(percent)} />
+      </Box>
+    )
+    const quotaMeters = quota.items.map(item =>
+      meter(`q-${item.key}`, item.label, item.percent, item.percent, 100, `${Math.round(item.percent)}%`, formatReset(item.resetsAt, now)),
+    )
+    const quotaNote = quota.checkedAt
+      ? `${HELPER.name}的额度 · ${hhmm(quota.checkedAt)} 更新${quota.error ? ` · 这次没查到：${quota.error}` : ''}`
+      : `${HELPER.name}的额度 · 查询中…`
+    const quotaFooter = (
+      <Box key="q-footer" flexDirection="row" gap={1} alignItems="center">
+        <Text size="caption" dimColor wrap="truncate-end">{quotaNote}</Text>
+        <Button key="q-refresh" plain onPress={() => refreshUsage($)}>
+          <Text size="caption" color={HELPER.color}>刷新</Text>
+        </Button>
+      </Box>
+    )
 
     const avatar = (who: 'me' | 'helper', size = 30) =>
       Svg ? (
@@ -455,9 +566,27 @@ export const register: Register = (on, options) => {
           <Text dimColor size="footnote">
             {ME.name}派活后，这里会像聊天窗口一样实时显示两只小螃蟹的对话。
           </Text>
+          <Box flexDirection="column" gap={1} width="90%" marginTop={1}>
+            {quotaMeters as never}
+            {quotaFooter}
+          </Box>
         </Box>
       )
     }
+
+    const window = contextWindowFor(run.model)
+    const contextPercent = run.contextTokens ? (run.contextTokens / window) * 100 : 0
+    const contextMeter = run.contextTokens
+      ? meter(
+          'ctx',
+          '上下文',
+          contextPercent,
+          run.contextTokens,
+          window,
+          `${contextPercent < 1 ? contextPercent.toFixed(1) : Math.round(contextPercent)}%`,
+          `${formatTokens(run.contextTokens)} / ${formatTokens(window)}${run.model ? ` · ${run.model.replace(/^claude-/, '')}` : ''}`,
+        )
+      : null
 
     const elapsed = (run.endedAt || run.messages[run.messages.length - 1]?.at || run.startedAt) - run.startedAt
     const statusText = run.isDone
@@ -481,6 +610,15 @@ export const register: Register = (on, options) => {
                   : last.text
                 : statusText}
             </Text>
+            {quota.items.length > 0 && (
+              <Text size="caption" wrap="truncate-end">
+                {quota.items.map((item, index) => (
+                  <Text key={`w-${item.key}`} size="caption" color={levelColor(item.percent)}>
+                    {`${index ? ' · ' : ''}${item.label} ${Math.round(item.percent)}%`}
+                  </Text>
+                ))}
+              </Text>
+            )}
           </Box>
         </Box>
       )
@@ -631,10 +769,9 @@ export const register: Register = (on, options) => {
 
     return (
       <Box flexDirection="column" paddingX={1}>
-        {/* 顶部：两只小螃蟹 + 状态 */}
+        {/* 顶部：两只小螃蟹 + 状态 + 额度和上下文 */}
         <Box
-          flexDirection="row"
-          alignItems="center"
+          flexDirection="column"
           gap={1}
           paddingX={1}
           paddingY={1}
@@ -642,6 +779,7 @@ export const register: Register = (on, options) => {
           borderColor={TOOL_BORDER}
           backgroundColor={TOOL_BG}
         >
+        <Box flexDirection="row" alignItems="center" gap={1}>
           {avatar('me', 34)}
           <Text dimColor>⇄</Text>
           {avatar('helper', 34)}
@@ -656,6 +794,10 @@ export const register: Register = (on, options) => {
               {statusText}
             </Text>
           </Box>
+        </Box>
+        {contextMeter}
+        {quotaMeters as never}
+        {quotaFooter}
         </Box>
 
         {/* 任务切换 */}

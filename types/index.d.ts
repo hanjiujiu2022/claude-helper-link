@@ -24,6 +24,23 @@ export type Run = {
   costUsd: number
   toolCount: number
   messages: Message[]
+  // 上下文：最近一次回复时送进模型的 token 数，和用的型号
+  contextTokens: number
+  model: string
+}
+
+// 第二账号的一项限额（5 小时、本周……）
+export type Limit = {
+  key: string
+  label: string
+  percent: number
+  resetsAt: number
+}
+
+export type Limits = {
+  items: Limit[]
+  checkedAt: number
+  error: string
 }
 
 declare module 'claude-code' {
@@ -34,6 +51,7 @@ declare module 'claude-code' {
       selected: Shaped<string>
       expanded: Shaped<string[]>
       isFollowing: Shaped<boolean>
+      limits: Shaped<Limits>
     }
   }
 }

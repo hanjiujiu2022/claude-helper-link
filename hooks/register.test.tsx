@@ -94,3 +94,67 @@ test('两个账号的名字可以自定义', { options: { myName: '小明', help
   expect(JSON.stringify(await ui.drawn())).not.toContain('奶球')
   await ui.unmount()
 })
+
+test('显示第二账号的限额和上下文进度', async ($, on) => {
+  const content =
+    line({ type: 'user', timestamp: '2026-11-29T19:11:14Z', cwd: 'D:\\Work', message: { role: 'user', content: '整理目录' } }) +
+    line({
+      type: 'assistant',
+      timestamp: '2026-11-29T19:11:16Z',
+      message: {
+        model: 'claude-opus-5-5',
+        usage: { input_tokens: 2, cache_creation_input_tokens: 13642, cache_read_input_tokens: 24782, output_tokens: 164 },
+        content: [{ type: 'text', text: '好的' }],
+      },
+    })
+  const runs: string[][] = []
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.panes', () => ({ value: [] }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('clock.now', () => ({ value: Date.parse('2026-11-29T19:12:00Z') }))
+  on('clock.every', () => ({ deny: '测试里不跑定时器' }))
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Users\\tester' : undefined }))
+  on('fs.exists', () => ({ value: true }))
+  on('fs.list', (_, e) => {
+    const where = e.path.split('\\').join('/')
+    if (where === ROOT) return { value: [{ name: 'D--Work', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }] }
+    return { value: [{ name: 'xyz.jsonl', kind: 'file', size: bytes(content).length, mtimeMs: Date.parse('2026-11-29T19:11:59Z'), isLink: false }] }
+  })
+  on('fs.read', (_, e) => {
+    const { offset = 0, length } = e
+    const all = bytes(content)
+    return { value: new TextDecoder().decode(all.slice(offset, length === undefined ? undefined : offset + length)) }
+  })
+  on('process.run', (_, e) => {
+    runs.push([...e.argv])
+    return {
+      value: {
+        exitCode: 0,
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+        stderr: '',
+        stdout:
+          'You are currently using your subscription to power your Claude Code usage\n\n' +
+          'Current session: 12% used · resets Nov 30, 6:40am (America/Los_Angeles)\n' +
+          'Current week (all models): 100% used · resets Nov 30, 9am (America/Los_Angeles)',
+      },
+    }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'b', args: '' } as never)
+
+  // 查限额用的是第二账号的配置目录，而且不留会话记录
+  expect(runs[0]?.slice(1)).toEqual(['-p', '/usage', '--no-session-persistence'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('5 小时')
+  expect(drawn).toContain('12%')
+  expect(drawn).toContain('本周')
+  expect(drawn).toContain('100%')
+  expect(drawn).toContain('上下文')
+  expect(drawn).toContain('38.6k / 1M')
+  await ui.unmount()
+})

@@ -31,6 +31,11 @@
 - **每一步都看得到**：奶球每调用一次工具（读文件、跑命令、改文件……）都是一张小卡片，
   ✓ 成功、✗ 失败、◌ 进行中，点「详情」能看到命令和输出。
 - **进度和花费**：顶部显示「工作中 / 已完成」、用时、工具调用次数、按标价估算的花费。
+- **额度和上下文**：顶部有进度条，实时显示第二账号的 **5 小时限额**、**周限额**（用了百分之几、
+  几点重置、还剩多久）和当前任务的 **上下文** 用了多少（如 38.6k / 1M）。超过 70% 变橙、
+  超过 90% 变红。限额每 5 分钟、每个任务做完、每次打开面板时自动更新，也可以点「刷新」。
+  查限额用的是 `claude -p /usage --no-session-persistence`：只查用量、不调用模型，不耗额度，
+  也不留会话记录。
 - **自动弹出、自动跟随**：一派新任务面板就弹出来，并滚动到最新一条；往上翻会暂停跟随，
   出现「↓ 回到最新」。
 - **多个任务**：最近 8 个任务可以来回切换。
@@ -85,6 +90,8 @@ claude plugin install helper-link --marketplace hanjiujiu2022/claude-helper-link
   `helperName`（第二账号，默认「奶球」），每个最多 12 个字。
 - 第二个账号的配置目录默认是 `~/.claude-b`。如果你用的是别的目录，在插件设置里改
   `helperConfigDir`。
+- 查限额要用到 claude 命令行。默认自动找 `~/.local/bin/claude`；装在别处的话，在插件设置里填
+  `claudePath`。
 
 ### 说明
 
@@ -110,6 +117,12 @@ Claude Code and shows that conversation live, so you can catch mistakes as they 
   ✓ done, ✗ failed, ◌ running — and "详情 / details" shows the command and its output.
 - **Progress and cost**: the header shows working / done, elapsed time, tool calls, and an
   estimated cost at list price.
+- **Quota and context**: bars in the header show the second account's **5-hour limit** and
+  **weekly limit** (percent used, when it resets, time left) and how much of the **context**
+  the current task uses (e.g. 38.6k / 1M). They turn orange past 70% and red past 90%. Limits
+  refresh every 5 minutes, after each task, and when you open the pane, or press "刷新"
+  (refresh). They come from `claude -p /usage --no-session-persistence`, which only reads
+  usage: it calls no model, uses no quota and saves no session.
 - **Opens and follows by itself**: a new task opens the pane and scrolls to the latest
   message; scroll up to pause following, then press "↓ 回到最新" to jump back.
 - **Several tasks**: switch between the 8 most recent ones.
@@ -166,6 +179,8 @@ In the Claude desktop app: click **+** next to the prompt box → **Plugins** �
   plugin's settings, up to 12 characters each.
 - The second account's config folder defaults to `~/.claude-b`. If yours is elsewhere,
   change `helperConfigDir` in the plugin's settings.
+- Checking limits uses the claude CLI. It looks in `~/.local/bin/claude` by default; if yours
+  is elsewhere, set `claudePath` in the plugin's settings.
 
 ### Notes
 
