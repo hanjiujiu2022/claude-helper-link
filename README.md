@@ -94,8 +94,8 @@ claude plugin install helper-link --marketplace hanjiujiu2022/claude-helper-link
 
 - 派活时面板会自动弹出。
 - 想随时查看，输入 **`/b`**（或 `/helper-link`）。
-- 两个账号的名字可以自己起：点面板里的 **「✎ 改名字」**，在两个输入框里填名字、点「保存」，
-  马上生效，下次打开也记得；「恢复默认」改回啾啾和奶球。每个最多 12 个字。
+- 两个账号的名字可以自己起：点面板里的 **「✎ 改名字」**，在两个输入框里直接打字，
+  边打字边生效，不用点保存，下次打开也记得；「恢复默认」改回啾啾和奶球。每个最多 12 个字。
   （也可以在插件设置里改 `myName` 和 `helperName`；面板里改的优先。）
 - 第二个账号的配置目录默认是 `~/.claude-b`。如果你用的是别的目录，在插件设置里改
   `helperConfigDir`。
@@ -188,8 +188,8 @@ In the Claude desktop app: click **+** next to the prompt box → **Plugins** �
 
 - The pane opens by itself when a task is handed off.
 - Open it any time with **`/b`** (or `/helper-link`).
-- Name the two accounts whatever you like: press **"✎ 改名字" (rename)** in the pane, type
-  the names and press "保存" (save). It applies at once and is remembered next time;
+- Name the two accounts whatever you like: press **"✎ 改名字" (rename)** in the pane and
+  just type. Names change as you type, with no save button, and are remembered next time;
   "恢复默认" (reset) brings back 啾啾 / Jiujiu and 奶球 / Naiqiu. Up to 12 characters each.
   (The plugin settings `myName` and `helperName` work too; names set in the pane win.)
 - The second account's config folder defaults to `~/.claude-b`. If yours is elsewhere,

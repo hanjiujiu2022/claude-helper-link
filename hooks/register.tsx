@@ -600,16 +600,17 @@ export const register: Register = (on, options) => {
     const quotaNote = quota.checkedAt
       ? `${HELPER.name}的额度 · ${hhmm(quota.checkedAt)} 更新${quota.error ? ` · 这次没查到：${quota.error}` : ''}`
       : `${HELPER.name}的额度 · 查询中…`
-    // 改名字：两个输入框，回车或点「保存」马上生效
+    // 改名字：边打字边生效（每改一个字就存一次），不用找保存按钮
     const nameEditor = isEditing ? (
       <Box key="names-editor" flexDirection="column" gap={1} paddingX={1} paddingY={1} borderStyle="round" borderColor={TOOL_BORDER}>
-        <Text size="footnote" weight="semibold">给两只小螃蟹改名字（最多 12 个字，留空就用默认的）</Text>
+        <Text size="footnote" weight="semibold">给两只小螃蟹改名字：边打字边生效（最多 12 个字，留空就用默认的）</Text>
         <Input
           key="name-me"
           label="派活的一方（主会话）"
           placeholder={optionMe || '啾啾'}
           value={picked.me}
-          submitLabel="保存"
+          submitLabel="确定"
+          onInput={value => saveNames($, { ...picked, me: value })}
           onSubmit={value => saveNames($, { ...picked, me: value })}
         />
         <Input
@@ -617,7 +618,8 @@ export const register: Register = (on, options) => {
           label="干活的一方（第二个账号）"
           placeholder={optionHelper || '奶球'}
           value={picked.helper}
-          submitLabel="保存"
+          submitLabel="确定"
+          onInput={value => saveNames($, { ...picked, helper: value })}
           onSubmit={value => saveNames($, { ...picked, helper: value })}
         />
         <Box flexDirection="row" gap={2}>

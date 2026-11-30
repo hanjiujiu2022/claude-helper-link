@@ -227,9 +227,9 @@ test('在面板里直接改名字，马上生效并记住', async ($, on) => {
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // 打开改名字的输入框，给第二账号起名「小红」
+  // 打开改名字的输入框，给第二账号起名「小红」：只打字、不点确定，也要马上生效
   await ui.press({ key: 'names-edit' })
-  await ui.input({ key: 'name-helper', text: '小红' })
+  await ui.input({ key: 'name-helper', text: '小红', kind: 'change' })
   const drawn = JSON.stringify(await ui.drawn())
   expect(drawn).toContain('小红')
   expect(drawn).not.toContain('还没有派给奶球')
