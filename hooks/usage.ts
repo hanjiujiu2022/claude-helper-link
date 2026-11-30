@@ -96,12 +96,12 @@ export const formatReset = (at: number, now: number): string => {
   const pad = (n: number) => String(n).padStart(2, '0')
   const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
   const left = at - now
-  const day = new Date(now).toDateString() === date.toDateString() ? '今天' : `${date.getMonth() + 1}月${date.getDate()}日`
-  if (left <= 0) return `${day} ${time} 已重置`
+  const day = new Date(now).toDateString() === date.toDateString() ? '' : `${date.getMonth() + 1}/${date.getDate()} `
+  if (left <= 0) return `${day}${time} 已重置`
   const hours = Math.floor(left / 3_600_000)
   const minutes = Math.floor((left % 3_600_000) / 60_000)
-  const remain = hours >= 24 ? `${Math.floor(hours / 24)} 天 ${hours % 24} 小时` : hours > 0 ? `${hours} 小时 ${minutes} 分` : `${minutes} 分钟`
-  return `${day} ${time} 重置（还有 ${remain}）`
+  const remain = hours >= 24 ? `${Math.floor(hours / 24)}天${hours % 24}时` : hours > 0 ? `${hours}时${minutes}分` : `${minutes}分`
+  return `${day}${time} 重置 · 还剩 ${remain}`
 }
 
 /** 找第二账号用的 claude 程序：默认装在 ~/.local/bin */

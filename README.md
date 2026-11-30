@@ -14,6 +14,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/crab-demo.svg" alt="小螃蟹动画：额度水池和上下文小螃蟹 / Animated crabs: quota pools and the context crab" width="470">
+</p>
+
+<p align="center">
   <img src="docs/screenshot.png" alt="面板效果图 / Screenshot of the pane" width="420">
 </p>
 

@@ -32,6 +32,9 @@ const runs = atom({ plugin: 'helper-link', key: 'runs' } as const, [] as Run[], 
 const offsets = atom({ plugin: 'helper-link', key: 'offsets' } as const, {} as Record<string, number>, {
   shape: 'offsets-6',
 })
+// 动画小卡片的大小（CSS 像素），和 art.ts 里 200×52 的画布一比一
+const SCENE_W = 200
+const SCENE_H = 52
 // 压缩后「吐了」的画面显示多久
 const COMPACT_SHOW_MS = 60 * 1000
 const limits = atom(
@@ -528,15 +531,14 @@ export const register: Register = (on, options) => {
       scene: string,
     ) =>
       Svg ? (
-        <Box key={key} flexDirection="column" gap={0}>
+        // 一张小卡片：名字和百分比、一行说明、一小段动画；几张卡片并排，放不下就换行
+        <Box key={key} flexDirection="column" gap={0} flexShrink={0}>
           <Box flexDirection="row" gap={1} alignItems="center">
             <Text size="footnote" weight="semibold">{label}</Text>
             <Text size="footnote" weight="semibold" color={levelColor(percent)}>{figure}</Text>
-            <Box flexGrow={1} flexShrink={1} justifyContent="flex-end">
-              <Text size="caption" dimColor wrap="truncate-end">{note}</Text>
-            </Box>
           </Box>
-          <Svg source={scene} alt={`${label} ${figure} ${note}`} isInteractive />
+          <Text size="caption" dimColor maxLines={1}>{note}</Text>
+          <Svg source={scene} alt={`${label} ${figure} ${note}`} width={SCENE_W} height={SCENE_H} isInteractive />
         </Box>
       ) : (
         <Box key={key} flexDirection="column">
@@ -602,10 +604,10 @@ export const register: Register = (on, options) => {
           <Text dimColor size="footnote">
             {ME.name}派活后，这里会像聊天窗口一样实时显示两只小螃蟹的对话。
           </Text>
-          <Box flexDirection="column" gap={1} width="90%" marginTop={1}>
+          <Box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={1} justifyContent="center" marginTop={1}>
             {quotaMeters as never}
-            {quotaFooter}
           </Box>
+          {quotaFooter}
         </Box>
       )
     }
@@ -838,8 +840,10 @@ export const register: Register = (on, options) => {
             </Text>
           </Box>
         </Box>
-        {contextMeter}
-        {quotaMeters as never}
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={1}>
+          {contextMeter}
+          {quotaMeters as never}
+        </Box>
         {quotaFooter}
         </Box>
 

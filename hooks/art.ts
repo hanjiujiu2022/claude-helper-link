@@ -152,8 +152,8 @@ export const poolSvg = (percent: number): string => {
   const water = level === 'calm' ? '#4C8DF6' : level === 'tight' ? '#E8A33B' : '#E5484D'
   return svg(
     '0 0 200 52',
-    400,
-    104,
+    200,
+    52,
     `<defs><clipPath id="pool"><rect x="2" y="14" width="196" height="33" rx="6"/></clipPath></defs>` +
       `<rect x="2" y="14" width="196" height="33" rx="6" fill="${water}" fill-opacity="0.08" shape-rendering="geometricPrecision"/>` +
       `<g clip-path="url(#pool)"><path d="${wavePath(surface, 48)}" fill="${water}" fill-opacity="0.18" shape-rendering="geometricPrecision">${move('0 0;-40 0', level === 'boil' ? 1.2 : 3)}</path></g>` +
@@ -232,8 +232,8 @@ export const eatSvg = (percent: number, appetite: Appetite): string => {
 
   return svg(
     '0 0 200 52',
-    400,
-    104,
+    200,
+    52,
     `<line x1="2" y1="46.5" x2="198" y2="46.5" stroke="#808080" stroke-opacity="0.35" stroke-width="0.8"/>` +
       food +
       `<g>${wobble}<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)})">${crabGroup(look)}</g></g>` +
