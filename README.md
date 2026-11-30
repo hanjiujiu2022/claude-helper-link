@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/panel-v2.png" alt="面板效果图 / Screenshot of the pane" width="470">
+  <img src="docs/panel-v3.png" alt="面板效果图 / Screenshot of the pane" width="470">
 </p>
 
 ---
