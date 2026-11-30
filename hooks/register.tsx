@@ -511,16 +511,16 @@ export const register: Register = (on, options) => {
     const now = Date.now()
 
     const levelColor = (percent: number) => (percent >= 90 ? 'error' : percent >= 70 ? WARN : HELPER.color)
+    // 桌面的进度条自己会画「名字 + 数值」那一行，所以说明并进 valueText，不另画标题，免得重复
     const meter = (key: string, label: string, percent: number, value: number, max: number, figure: string, note: string) => (
-      <Box key={key} flexDirection="column" gap={0}>
-        <Box flexDirection="row" gap={1} alignItems="center">
-          <Text size="footnote" weight="semibold">{label}</Text>
-          <Text size="footnote" weight="semibold" color={levelColor(percent)}>{figure}</Text>
-          <Box flexGrow={1} flexShrink={1} justifyContent="flex-end">
-            <Text size="caption" dimColor wrap="truncate-end">{note}</Text>
-          </Box>
-        </Box>
-        <Progress label={label} value={value} max={max} valueText={figure} color={levelColor(percent)} />
+      <Box key={key} flexDirection="column">
+        <Progress
+          label={label}
+          value={value}
+          max={max}
+          valueText={note ? `${figure} · ${note}` : figure}
+          color={levelColor(percent)}
+        />
       </Box>
     )
     const quotaMeters = quota.items.map(item =>
