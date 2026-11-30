@@ -27,6 +27,8 @@ export type Run = {
   // 上下文：最近一次回复时送进模型的 token 数，和用的型号
   contextTokens: number
   model: string
+  // 最近一次压缩上下文的时间（毫秒），0 表示没压缩过
+  compactedAt: number
 }
 
 // 第二账号的一项限额（5 小时、本周……）

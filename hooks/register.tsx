@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Limit, Limits, Message, Run } from '../types'
+import { appetiteOf, avatarSvg, eatSvg, LEVEL_COLOR, levelOf, poolSvg } from './art'
 import { contextWindowFor, findClaude, formatReset, formatTokens, limitsFromReport, parseUsageText } from './usage'
 
 // 第二个账号的对话记录在「它的配置目录/projects」下，claude -p 每跑一次就按工作目录写一个 .jsonl。
@@ -27,10 +28,12 @@ const CHUNK = 3 * 1024 * 1024
 const SKIP_OLDER_MS = 24 * 3600 * 1000
 
 // 形状标签变了，旧版本存的值会被丢弃，偏移也一起重置，于是旧记录按新格式重新解析一遍
-const runs = atom({ plugin: 'helper-link', key: 'runs' } as const, [] as Run[], { shape: 'runs-5' })
+const runs = atom({ plugin: 'helper-link', key: 'runs' } as const, [] as Run[], { shape: 'runs-6' })
 const offsets = atom({ plugin: 'helper-link', key: 'offsets' } as const, {} as Record<string, number>, {
-  shape: 'offsets-5',
+  shape: 'offsets-6',
 })
+// 压缩后「吐了」的画面显示多久
+const COMPACT_SHOW_MS = 60 * 1000
 const limits = atom(
   { plugin: 'helper-link', key: 'limits' } as const,
   { items: [], checkedAt: 0, error: '' } as Limits,
@@ -133,6 +136,7 @@ type Parsed = {
   costUsd?: number
   context?: { tokens: number; model: string }
   limits?: Limit[]
+  compactedAt?: number
 }
 
 const parseLine = (line: string): Parsed => {
@@ -149,6 +153,15 @@ const parseLine = (line: string): Parsed => {
   if (row.usageReport) {
     const found = limitsFromReport(row.usageReport)
     if (found.length) out.limits = found
+  }
+
+  // 上下文压缩：记录里有一行 compact_boundary
+  if (row.type === 'system' && row.subtype === 'compact_boundary') {
+    out.compactedAt = at || Date.now()
+    const after = row.compactMetadata?.postTokens
+    if (typeof after === 'number' && after > 0) out.context = { tokens: after, model: '' }
+    out.messages.push({ kind: 'note', at, text: '上下文压缩了' })
+    return out
   }
 
   if (row.type === 'cost-state') {
@@ -233,6 +246,7 @@ const poll = async ($: EngineInterface): Promise<PollResult> => {
   isBusy = true
   let hasNewAsk = false
   let hasFinished = false
+  let hasCompacted = false
   try {
     if (!(await $.fs.exists(root))) return none
     const now = await $.clock.now()
@@ -299,6 +313,7 @@ const poll = async ($: EngineInterface): Promise<PollResult> => {
             messages: [],
             contextTokens: 0,
             model: '',
+            compactedAt: 0,
           }
           next.push(run)
         }
@@ -338,6 +353,10 @@ const poll = async ($: EngineInterface): Promise<PollResult> => {
             run.contextTokens = p.context.tokens
             if (p.context.model) run.model = p.context.model
           }
+          if (p.compactedAt) {
+            run.compactedAt = p.compactedAt
+            if (now - p.compactedAt < COMPACT_SHOW_MS) hasCompacted = true
+          }
         }
         run.messages = run.messages.slice(-MAX_MESSAGES)
         run.touchedAt = now
@@ -346,6 +365,8 @@ const poll = async ($: EngineInterface): Promise<PollResult> => {
       return next.sort((a, b) => a.touchedAt - b.touchedAt).slice(-MAX_RUNS)
     })
     if (newest && hasNewAsk) await update($, selected, () => newest)
+    // 「吐了」的画面一分钟后要换回吃东西：到时让面板重画一次
+    if (hasCompacted) $.clock.after(COMPACT_SHOW_MS + 500, () => $.ui.invalidate('ui.render'))
 
     const reported = updates.flatMap(u => u.parsed).filter(p => p.limits?.length).pop()?.limits
     if (reported) await update($, limits, () => ({ items: reported, checkedAt: now, error: '' }))
@@ -409,30 +430,14 @@ const openPane = async ($: EngineInterface) => {
 
 // ---------- 画面 ----------
 
-// 两只像素小螃蟹：主会话（默认叫啾啾，橙色）和第二账号（默认叫奶球，蓝色）；名字可在插件设置里改
-const crab = (body: string, disc: string, cheek: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">` +
-  `<circle cx="8" cy="8" r="8" fill="${disc}"/>` +
-  `<rect x="3" y="5" width="10" height="5" fill="${body}"/>` +
-  `<rect x="1" y="6" width="2" height="2" fill="${body}"/>` +
-  `<rect x="13" y="6" width="2" height="2" fill="${body}"/>` +
-  `<rect x="4" y="10" width="1" height="2" fill="${body}"/>` +
-  `<rect x="6" y="10" width="1" height="2" fill="${body}"/>` +
-  `<rect x="9" y="10" width="1" height="2" fill="${body}"/>` +
-  `<rect x="11" y="10" width="1" height="2" fill="${body}"/>` +
-  `<rect x="5" y="6" width="1" height="2" fill="#2B2B2B"/>` +
-  `<rect x="10" y="6" width="1" height="2" fill="#2B2B2B"/>` +
-  `<rect x="4" y="8" width="1" height="1" fill="${cheek}"/>` +
-  `<rect x="11" y="8" width="1" height="1" fill="${cheek}"/>` +
-  `</svg>`
-
-const ME = { name: '啾啾', color: '#D97757', svg: crab('#D97757', '#FBE7DF', '#F6B8A6') }
+// 两只动态像素小螃蟹（画法在 art.ts）：主会话默认叫啾啾、橙色；第二账号默认叫奶球、蓝色；名字可在插件设置里改
+const ME = { name: '啾啾', color: '#D97757', svg: avatarSvg('#D97757', '#FBE7DF', '#F6B8A6') }
 const HELPER = {
   name: '奶球',
   color: '#4C8DF6',
   bubble: '#4C8DF61A',
   border: '#4C8DF655',
-  svg: crab('#4C8DF6', '#E1ECFD', '#A9C8FB'),
+  svg: avatarSvg('#4C8DF6', '#E1ECFD', '#A9C8FB'),
 }
 const shortTask = (task: string) => {
   const name = task || '任务'
@@ -440,7 +445,6 @@ const shortTask = (task: string) => {
 }
 const BLANK_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#FFFFFF" fill-opacity="0"/></svg>'
-const WARN = '#E8A33B'
 const TOOL_BG = '#8080800F'
 const TOOL_BORDER = '#80808033'
 const CODE_BG = '#80808014'
@@ -510,21 +514,52 @@ export const register: Register = (on, options) => {
     const width = e.props.bodyColumns
     const now = Date.now()
 
-    const levelColor = (percent: number) => (percent >= 90 ? 'error' : percent >= 70 ? WARN : HELPER.color)
-    // 桌面的进度条自己会画「名字 + 数值」那一行，所以说明并进 valueText，不另画标题，免得重复
-    const meter = (key: string, label: string, percent: number, value: number, max: number, figure: string, note: string) => (
-      <Box key={key} flexDirection="column">
-        <Progress
-          label={label}
-          value={value}
-          max={max}
-          valueText={note ? `${figure} · ${note}` : figure}
-          color={levelColor(percent)}
-        />
-      </Box>
-    )
+    const levelColor = (percent: number) => LEVEL_COLOR[levelOf(percent)]
+    // 有 Svg 的界面画小螃蟹动画（scene），上面一行写名字、百分比和说明；
+    // 终端没有 Svg，就退回进度条（它自己会画「名字 + 数值」那一行，所以说明并进 valueText）
+    const meter = (
+      key: string,
+      label: string,
+      percent: number,
+      value: number,
+      max: number,
+      figure: string,
+      note: string,
+      scene: string,
+    ) =>
+      Svg ? (
+        <Box key={key} flexDirection="column" gap={0}>
+          <Box flexDirection="row" gap={1} alignItems="center">
+            <Text size="footnote" weight="semibold">{label}</Text>
+            <Text size="footnote" weight="semibold" color={levelColor(percent)}>{figure}</Text>
+            <Box flexGrow={1} flexShrink={1} justifyContent="flex-end">
+              <Text size="caption" dimColor wrap="truncate-end">{note}</Text>
+            </Box>
+          </Box>
+          <Svg source={scene} alt={`${label} ${figure} ${note}`} isInteractive />
+        </Box>
+      ) : (
+        <Box key={key} flexDirection="column">
+          <Progress
+            label={label}
+            value={value}
+            max={max}
+            valueText={note ? `${figure} · ${note}` : figure}
+            color={levelColor(percent)}
+          />
+        </Box>
+      )
     const quotaMeters = quota.items.map(item =>
-      meter(`q-${item.key}`, item.label, item.percent, item.percent, 100, `${Math.round(item.percent)}%`, formatReset(item.resetsAt, now)),
+      meter(
+        `q-${item.key}`,
+        item.label,
+        item.percent,
+        item.percent,
+        100,
+        `${Math.round(item.percent)}%`,
+        formatReset(item.resetsAt, now),
+        poolSvg(item.percent),
+      ),
     )
     const quotaNote = quota.checkedAt
       ? `${HELPER.name}的额度 · ${hhmm(quota.checkedAt)} 更新${quota.error ? ` · 这次没查到：${quota.error}` : ''}`
@@ -545,6 +580,7 @@ export const register: Register = (on, options) => {
           alt={who === 'me' ? `${ME.name}的头像` : `${HELPER.name}的头像`}
           width={size}
           height={size}
+          isInteractive
         />
       ) : (
         <Text color={who === 'me' ? ME.color : HELPER.color}>🦀</Text>
@@ -576,6 +612,12 @@ export const register: Register = (on, options) => {
 
     const window = contextWindowFor(run.model)
     const contextPercent = run.contextTokens ? (run.contextTokens / window) * 100 : 0
+    // 压缩后一分钟内是「吐了」，之后变回瘦的重新吃
+    const justCompacted = run.compactedAt > 0 && now - run.compactedAt < COMPACT_SHOW_MS
+    const appetite = appetiteOf(contextPercent, justCompacted)
+    const contextNote = justCompacted
+      ? `刚压缩：吐了，马上重新开吃 · ${formatTokens(run.contextTokens)} / ${formatTokens(window)}`
+      : `${formatTokens(run.contextTokens)} / ${formatTokens(window)}${run.model ? ` · ${run.model.replace(/^claude-/, '')}` : ''}${appetite === 'sick' ? ' · 快撑不下了' : ''}`
     const contextMeter = run.contextTokens
       ? meter(
           'ctx',
@@ -584,7 +626,8 @@ export const register: Register = (on, options) => {
           run.contextTokens,
           window,
           `${contextPercent < 1 ? contextPercent.toFixed(1) : Math.round(contextPercent)}%`,
-          `${formatTokens(run.contextTokens)} / ${formatTokens(window)}${run.model ? ` · ${run.model.replace(/^claude-/, '')}` : ''}`,
+          contextNote,
+          eatSvg(contextPercent, appetite),
         )
       : null
 

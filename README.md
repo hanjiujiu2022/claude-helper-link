@@ -31,9 +31,13 @@
 - **每一步都看得到**：奶球每调用一次工具（读文件、跑命令、改文件……）都是一张小卡片，
   ✓ 成功、✗ 失败、◌ 进行中，点「详情」能看到命令和输出。
 - **进度和花费**：顶部显示「工作中 / 已完成」、用时、工具调用次数、按标价估算的花费。
-- **额度和上下文**：顶部有进度条，实时显示第二账号的 **5 小时限额**、**周限额**（用了百分之几、
-  几点重置、还剩多久）和当前任务的 **上下文** 用了多少（如 38.6k / 1M）。超过 70% 变橙、
-  超过 90% 变红。限额每 5 分钟、每个任务做完、每次打开面板时自动更新，也可以点「刷新」。
+- **动态小螃蟹**：两只头像会晃、会眨眼、钳子一开一合。
+- **额度水池**：第二账号的 **5 小时限额**、**周限额** 各是一个小水池，螃蟹游到哪里就是用了多少，
+  旁边写着百分比、几点重置、还剩多久。用得少时是蓝螃蟹玩水溅水花；超过 70% 水开始冒泡、螃蟹
+  变橙出汗；超过 90% 水沸腾冒蒸汽，变成红色的烤螃蟹。
+- **上下文小螃蟹**：螃蟹一直在吃饼干、小鱼、饭团，上下文越满越胖（如 38.6k / 1M）；超过 85%
+  脸发绿、冒汗；上下文被压缩时会吐一地，然后变回瘦的重新开吃。
+- **自动更新**：限额每 5 分钟、每个任务做完、每次打开面板时自动更新，也可以点「刷新」。
   查限额用的是 `claude -p /usage --no-session-persistence`：只查用量、不调用模型，不耗额度，
   也不留会话记录。
 - **自动弹出、自动跟随**：一派新任务面板就弹出来，并滚动到最新一条；往上翻会暂停跟随，
@@ -117,11 +121,16 @@ Claude Code and shows that conversation live, so you can catch mistakes as they 
   ✓ done, ✗ failed, ◌ running — and "详情 / details" shows the command and its output.
 - **Progress and cost**: the header shows working / done, elapsed time, tool calls, and an
   estimated cost at list price.
-- **Quota and context**: bars in the header show the second account's **5-hour limit** and
-  **weekly limit** (percent used, when it resets, time left) and how much of the **context**
-  the current task uses (e.g. 38.6k / 1M). They turn orange past 70% and red past 90%. Limits
-  refresh every 5 minutes, after each task, and when you open the pane, or press "刷新"
-  (refresh). They come from `claude -p /usage --no-session-persistence`, which only reads
+- **Animated crabs**: both avatars bob, blink and snap their claws.
+- **Quota pools**: the second account's **5-hour** and **weekly** limits are each a little pool;
+  how far the crab has swum is how much is used, with the percent, reset time and time left
+  beside it. Plenty left: a blue crab splashing about. Past 70%: the water bubbles and the crab
+  turns orange and sweats. Past 90%: the water boils and steams, and the crab is cooked red.
+- **Hungry context crab**: the crab keeps eating cookies, fish and rice balls and gets fatter
+  as the context fills (e.g. 38.6k / 1M); past 85% it turns green and sweats; when the context
+  is compacted it throws up, then shrinks back and starts eating again.
+- **Kept up to date**: limits refresh every 5 minutes, after each task, and when you open the
+  pane, or press "刷新" (refresh). They come from `claude -p /usage --no-session-persistence`, which only reads
   usage: it calls no model, uses no quota and saves no session.
 - **Opens and follows by itself**: a new task opens the pane and scrolls to the latest
   message; scroll up to pause following, then press "↓ 回到最新" to jump back.
