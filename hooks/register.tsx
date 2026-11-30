@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Limit, Limits, Message, Run } from '../types'
+import type { Limit, Limits, Message, Names, Run } from '../types'
 import { appetiteOf, avatarSvg, eatSvg, LEVEL_COLOR, levelOf, poolSvg } from './art'
 import { contextWindowFor, findClaude, formatReset, formatTokens, limitsFromReport, parseUsageText } from './usage'
 
@@ -37,6 +37,13 @@ const SCENE_W = 200
 const SCENE_H = 52
 // 压缩后「吐了」的画面显示多久
 const COMPACT_SHOW_MS = 60 * 1000
+// 在面板里改的名字：存在插件自己的 $.store 里，换会话也记得
+const names = atom({ plugin: 'helper-link', key: 'names' } as const, { me: '', helper: '' } as Names, {
+  shape: 'names-1',
+})
+const isEditingNames = atom({ plugin: 'helper-link', key: 'isEditingNames' } as const, false, {
+  shape: 'editing-names-1',
+})
 const limits = atom(
   { plugin: 'helper-link', key: 'limits' } as const,
   { items: [], checkedAt: 0, error: '' } as Limits,
@@ -415,8 +422,10 @@ const refreshUsage = async ($: EngineInterface) => {
       await update($, limits, held => ({ ...held, checkedAt: now, error: why.slice(0, 120) }))
     }
   } catch (error) {
-    const now = await $.clock.now()
-    await update($, limits, held => ({ ...held, checkedAt: now, error: String(error).slice(0, 120) }))
+    // 查不到就记下原因，下次再查；这里本身不能再出错
+    await update($, limits, held => ({ ...held, checkedAt: Date.now(), error: String(error).slice(0, 120) })).catch(
+      () => undefined,
+    )
   } finally {
     isCheckingUsage = false
   }
@@ -453,16 +462,38 @@ const TOOL_BORDER = '#80808033'
 const CODE_BG = '#80808014'
 const ERROR_BG = '#E5484D14'
 
+// ---------- 名字：面板里改的 > 插件设置里的 > 默认的啾啾、奶球 ----------
+
+let optionMe = ''
+let optionHelper = ''
+const cleanName = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 12) : '')
+const applyNames = (picked: Names) => {
+  ME.name = picked.me || optionMe || '啾啾'
+  HELPER.name = picked.helper || optionHelper || '奶球'
+}
+
+async function saveNames($: EngineInterface, picked: Names) {
+  const value = { me: cleanName(picked.me), helper: cleanName(picked.helper) }
+  await $.store.set('names', value)
+  await update($, names, () => value)
+  applyNames(value)
+  // 面板标签上的「啾啾 ⇄ 奶球」也跟着改
+  await $.ui.open({ id: PANE, title: paneTitle() }).catch(() => undefined)
+}
+
 export const register: Register = (on, options) => {
   const configured = typeof options.helperConfigDir === 'string' ? options.helperConfigDir : ''
-  const named = (value: unknown, fallback: string) =>
-    typeof value === 'string' && value.trim() ? value.trim().slice(0, 12) : fallback
-  ME.name = named(options.myName, '啾啾')
-  HELPER.name = named(options.helperName, '奶球')
+  optionMe = cleanName(options.myName)
+  optionHelper = cleanName(options.helperName)
+  applyNames({ me: '', helper: '' })
   claudeOption = typeof options.claudePath === 'string' ? options.claudePath : ''
   on('session.start', async ($, e, next) => {
     // 查限额时起的子进程里不用再开面板
     if (await $.env.get('HELPER_LINK_CHILD')) return next(e)
+    const saved = (await $.store.get('names').catch(() => undefined)) as Partial<Names> | undefined
+    const picked = { me: cleanName(saved?.me), helper: cleanName(saved?.helper) }
+    await update($, names, () => picked)
+    applyNames(picked)
     root = await resolveRoot($, configured)
     // /b 好记；/helper-link 留着兼容。immediate：我干活时也能马上打开
     for (const name of ['b', 'helper-link']) {
@@ -503,7 +534,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const elements = $.ui.resolve(e)
-    const { Box, Text, Button, Markdown, Progress } = elements
+    const { Box, Text, Button, Markdown, Progress, Input } = elements
     // 终端没有 Svg，就用 🦀 文字头像代替
     const Svg = 'Svg' in elements ? elements.Svg : undefined
     const list = await read($, runs)
@@ -511,6 +542,9 @@ export const register: Register = (on, options) => {
     const open = new Set(await read($, expanded))
     const following = await read($, isFollowing)
     const quota = await read($, limits)
+    const picked = await read($, names)
+    applyNames(picked)
+    const isEditing = await read($, isEditingNames)
     // 只查了限额（/usage）的会话不算任务，不进标签
     const ordered = [...list].reverse().filter(one => one.messages.some(m => m.kind === 'ask'))
     const run = ordered.find(one => one.id === chosenId) ?? ordered[0]
@@ -566,12 +600,48 @@ export const register: Register = (on, options) => {
     const quotaNote = quota.checkedAt
       ? `${HELPER.name}的额度 · ${hhmm(quota.checkedAt)} 更新${quota.error ? ` · 这次没查到：${quota.error}` : ''}`
       : `${HELPER.name}的额度 · 查询中…`
+    // 改名字：两个输入框，回车或点「保存」马上生效
+    const nameEditor = isEditing ? (
+      <Box key="names-editor" flexDirection="column" gap={1} paddingX={1} paddingY={1} borderStyle="round" borderColor={TOOL_BORDER}>
+        <Text size="footnote" weight="semibold">给两只小螃蟹改名字（最多 12 个字，留空就用默认的）</Text>
+        <Input
+          key="name-me"
+          label="派活的一方（主会话）"
+          placeholder={optionMe || '啾啾'}
+          value={picked.me}
+          submitLabel="保存"
+          onSubmit={value => saveNames($, { ...picked, me: value })}
+        />
+        <Input
+          key="name-helper"
+          label="干活的一方（第二个账号）"
+          placeholder={optionHelper || '奶球'}
+          value={picked.helper}
+          submitLabel="保存"
+          onSubmit={value => saveNames($, { ...picked, helper: value })}
+        />
+        <Box flexDirection="row" gap={2}>
+          <Button key="names-reset" variant="secondary" onPress={() => saveNames($, { me: '', helper: '' })}>
+            恢复默认
+          </Button>
+          <Button key="names-done" variant="primary" onPress={() => update($, isEditingNames, () => false)}>
+            完成
+          </Button>
+        </Box>
+      </Box>
+    ) : null
     const quotaFooter = (
-      <Box key="q-footer" flexDirection="row" gap={1} alignItems="center">
-        <Text size="caption" dimColor wrap="truncate-end">{quotaNote}</Text>
-        <Button key="q-refresh" plain onPress={() => refreshUsage($)}>
-          <Text size="caption" color={HELPER.color}>刷新</Text>
-        </Button>
+      <Box key="q-footer" flexDirection="column" gap={1}>
+        <Box flexDirection="row" gap={1} alignItems="center">
+          <Text size="caption" dimColor wrap="truncate-end">{quotaNote}</Text>
+          <Button key="q-refresh" plain onPress={() => refreshUsage($)}>
+            <Text size="caption" color={HELPER.color}>刷新</Text>
+          </Button>
+          <Button key="names-edit" plain onPress={() => update($, isEditingNames, shown => !shown)}>
+            <Text size="caption" color={HELPER.color}>{isEditing ? '收起' : '✎ 改名字'}</Text>
+          </Button>
+        </Box>
+        {nameEditor}
       </Box>
     )
 

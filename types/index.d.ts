@@ -39,6 +39,8 @@ export type Limit = {
   resetsAt: number
 }
 
+export type Names = { me: string; helper: string }
+
 export type Limits = {
   items: Limit[]
   checkedAt: number
@@ -54,6 +56,9 @@ declare module 'claude-code' {
       expanded: Shaped<string[]>
       isFollowing: Shaped<boolean>
       limits: Shaped<Limits>
+      // 在面板里改的名字（空字符串 = 没改，用设置文件里的或默认的）
+      names: Shaped<Names>
+      isEditingNames: Shaped<boolean>
     }
   }
 }

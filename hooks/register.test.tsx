@@ -208,3 +208,35 @@ test('上下文压缩后显示吐了', async ($, on) => {
   expect(drawn).toContain('21.0k / 1M')
   await ui.unmount()
 })
+
+test('在面板里直接改名字，马上生效并记住', async ($, on) => {
+  const stored: Record<string, unknown> = {}
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('clock.every', () => ({ deny: '测试里不跑定时器' }))
+  on('env.get', () => ({ value: undefined }))
+  on('fs.exists', () => ({ value: false }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'offline', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('store.get', (_, e) => ({ value: stored[e.key] }))
+  on('store.set', (_, e) => {
+    stored[e.key] = e.value
+    return { value: undefined }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // 打开改名字的输入框，给第二账号起名「小红」
+  await ui.press({ key: 'names-edit' })
+  await ui.input({ key: 'name-helper', text: '小红' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('小红')
+  expect(drawn).not.toContain('还没有派给奶球')
+  expect(stored.names).toEqual({ me: '', helper: '小红' })
+  // 恢复默认
+  await ui.press({ key: 'names-reset' })
+  expect(JSON.stringify(await ui.drawn())).toContain('奶球')
+  expect(stored.names).toEqual({ me: '', helper: '' })
+  await ui.unmount()
+})

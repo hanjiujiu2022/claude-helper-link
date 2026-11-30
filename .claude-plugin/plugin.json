@@ -1,6 +1,6 @@
 {
   "name": "helper-link",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "像聊天窗口一样实时显示主会话派给第二个 Claude 账号的任务：双方对话、工具调用和进度。两个账号的名字可自定义（默认啾啾、奶球）。只读本地记录，不耗额度。",
   "license": "MIT",
   "types": "./types/index.d.ts",
